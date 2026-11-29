@@ -220,6 +220,10 @@
   .panel .fila { display: flex; gap: 8px; flex-wrap: wrap; }
   .panel .fila > input { flex: 1 1 220px; width: auto; }
   .cabecera-panel { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  /* Los dos apartados del panel: Link de Twitch y Link de otro sitio */
+  .apartado { display: flex; flex-direction: column; gap: 8px; border-top: 1px dashed var(--borde); padding-top: 10px; }
+  .apartado h3 { font-size: 14px; margin: 0; }
+  .apartado h3 small { font-weight: 400; color: var(--tenue); }
   /* Azul de Telegram: es un enlace a otra app, no una accion de la web. */
   .telegram {
     display: inline-flex; align-items: center; gap: 6px;
@@ -910,7 +914,7 @@
       "</div>";
   }
 
-  async function lanzar({ url, texto, clip, etiqueta, opciones }) {
+  async function lanzar({ url, texto, clip, etiqueta, opciones, autor }) {
     // La API de dispatch no devuelve el id de la ejecucion. Esta "peticion" va
     // en el titulo de la ejecucion (run-name del workflow) y es lo que usa
     // vigilar() para encontrarla.
@@ -921,6 +925,7 @@
       body: JSON.stringify({ ref: "main", inputs: {
         url, texto: texto || "", peticion, layout: o.layout || "auto",
         sonidos: String(!!o.sonidos), bucle: String(!!o.bucle), animacion: String(!!o.animacion),
+        ...(autor ? { autor } : {}),   // sin autor no se manda: vale aunque el workflow de main aún no lo tenga
       } }),
     });
     const t = podarTrabajos();
@@ -1105,40 +1110,74 @@
     if (location.hash === "#ajustes") history.replaceState(null, "", location.pathname + location.search);
   }
 
-  const lanzador = formularioNuevo();
+  // Dos apartados iguales: el de Twitch, donde el crédito (twitch.tv/canal)
+  // lo saca el workflow del propio clip, y el de cualquier otro sitio (X,
+  // YouTube, Kick...), donde el autor lo escribes tú: ahí quien sube el vídeo
+  // no suele ser el streamer, así que no se adivina.
+  const APARTADOS = [
+    { id: "tw", titulo: "Link de Twitch", placeholder: "https://clips.twitch.tv/…", autor: false },
+    { id: "ot", titulo: "Link de otro sitio", nota: "X, YouTube, Kick, TikTok…",
+      placeholder: "https://x.com/…/status/…", autor: true },
+  ];
+  const lanzadores = { tw: formularioNuevo(), ot: formularioNuevo() };
+  const esTwitch = (url) => {
+    try { return /(^|\.)twitch\.tv$/i.test(new URL(url).hostname); } catch (e) { return false; }
+  };
+
+  function apartadoHtml(a) {
+    const p = "la-" + a.id + "-";
+    return '<div class="apartado">' +
+      '<h3>' + a.titulo + (a.nota ? ' <small>' + a.nota + '</small>' : '') + '</h3>' +
+      '<div class="fila"><input id="' + p + 'url" type="url" placeholder="' + a.placeholder + '">' +
+      (a.autor ? '<input id="' + p + 'autor" maxlength="60" placeholder="Autor, sale como crédito (p. ej. @ibai)">' : '') +
+      '</div>' +
+      '<div class="fila"><input id="' + p + 'texto" maxlength="120" placeholder="Texto gancho (vacío: el título del clip)"></div>' +
+      '<div class="formulario" id="' + p + 'opciones">' + opcionesHtml(lanzadores[a.id]) + '</div>' +
+      '<div class="fila"><button id="' + p + 'lanzar" class="lanzar">Montar vertical</button></div>' +
+      '<span id="' + p + 'error" class="estado mal"></span>' +
+    '</div>';
+  }
+
+  function enlazarApartado(a) {
+    const p = "la-" + a.id + "-";
+    const $ = (s) => document.getElementById(p + s);
+    const boton = $("lanzar");
+    boton.addEventListener("click", async () => {
+      const url = $("url").value.trim();
+      const autor = a.autor ? $("autor").value.trim() : "";
+      const error = $("error");
+      error.textContent = "";
+      if (!/^https?:\/\//.test(url)) { error.textContent = "Pega el enlace completo del clip."; return; }
+      if (!a.autor && !esTwitch(url)) {
+        error.textContent = "Este apartado es para enlaces de Twitch. Los demás, en «Link de otro sitio».";
+        return;
+      }
+      if (a.autor && !autor) { error.textContent = "Pon el autor: sale en el vídeo como crédito."; return; }
+      boton.disabled = true;
+      try {
+        await lanzar({
+          url, autor, texto: $("texto").value, opciones: lanzadores[a.id],
+          etiqueta: url.replace(/^https?:\/\/(www\.)?/, "") + (autor ? " · " + autor : ""),
+        });
+        $("url").value = "";
+        $("texto").value = "";
+        if (a.autor) $("autor").value = "";
+      } catch (e) {
+        error.textContent = e.message;
+      }
+      boton.disabled = false;
+    });
+    enlazarOpciones($("opciones"), lanzadores[a.id]);
+  }
 
   function pintarLanzador() {
     const panel = document.getElementById("lanzador");
     panel.innerHTML =
       '<div class="cabecera-panel"><h2>Vertical desde un enlace</h2>' +
       '<a class="telegram" href="' + TELEGRAM + '" target="_blank" rel="noopener noreferrer">Abrir Telegram</a></div>' +
-      '<div class="fila"><input id="la-url" type="url" placeholder="https://clips.twitch.tv/…">' +
-      '<input id="la-texto" maxlength="120" placeholder="Texto gancho (vacío: el título del clip)"></div>' +
-      '<div class="formulario" id="la-opciones">' + opcionesHtml(lanzador) + '</div>' +
-      '<div class="fila"><button id="la-lanzar" class="lanzar">Montar vertical</button></div>' +
-      '<span id="la-error" class="estado mal"></span>' +
+      APARTADOS.map(apartadoHtml).join("") +
       '<ul id="trabajos" class="trabajos"></ul>';
-    const boton = document.getElementById("la-lanzar");
-    boton.addEventListener("click", async () => {
-      const campo = document.getElementById("la-url");
-      const error = document.getElementById("la-error");
-      const url = campo.value.trim();
-      error.textContent = "";
-      if (!/^https?:\/\//.test(url)) { error.textContent = "Pega el enlace completo del clip."; return; }
-      boton.disabled = true;
-      try {
-        await lanzar({
-          url, etiqueta: url.replace(/^https?:\/\/(www\.)?/, ""),
-          texto: document.getElementById("la-texto").value, opciones: lanzador,
-        });
-        campo.value = "";
-        document.getElementById("la-texto").value = "";
-      } catch (e) {
-        error.textContent = e.message;
-      }
-      boton.disabled = false;
-    });
-    enlazarOpciones(document.getElementById("la-opciones"), lanzador);
+    APARTADOS.forEach(enlazarApartado);
   }
 
   // Enseña u oculta todo lo de vertical segun haya token, y repinta.
